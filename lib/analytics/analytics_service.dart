@@ -1,70 +1,34 @@
-import 'dart:async';
-import 'dart:collection';
+/// Click Battle analytics — backed by [aru_mobile_kit].
+library;
 
+import 'package:aru_mobile_kit/aru_mobile_kit.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:clickbattle/analytics/analytics_backend.dart';
 import 'package:clickbattle/analytics/analytics_events.dart';
-import 'package:clickbattle/analytics/analytics_sanitizer.dart';
-import 'package:clickbattle/analytics/firebase_analytics_backend.dart';
 
-typedef AnalyticsConnector = Future<AnalyticsBackend> Function();
+export 'package:aru_mobile_kit/aru_mobile_kit.dart'
+    show AnalyticsSink, ConsoleAnalyticsSink, connectFirebaseAnalytics;
 
 /// App-wide analytics facade. Screens call typed methods here, never Firebase.
-///
-/// Every public `log*` method is fire-and-forget: it returns `void`, never
-/// throws, and never makes the caller wait on Firebase. Calls made before
-/// [initialize] finishes are buffered (bounded) and flushed once the backend
-/// is ready, or dropped if Firebase is not configured.
 class AnalyticsService {
-  AnalyticsService({
-    AnalyticsBackend? backend,
-    AnalyticsConnector? connector,
-  })  : _backend = backend ?? const NoopAnalyticsBackend(),
-        _connector = connector,
-        _backendInjected = backend != null,
-        _ready = backend != null;
+  AnalyticsService([AruAnalytics? inner]) : _inner = inner ?? AruAnalytics();
 
-  static AnalyticsService instance = AnalyticsService();
+  static AnalyticsService instance = AnalyticsService(AruAnalytics.instance);
 
-  static const int _maxBuffered = 50;
+  final AruAnalytics _inner;
 
-  AnalyticsBackend _backend;
-  final AnalyticsConnector? _connector;
-  final bool _backendInjected;
-  bool _ready;
-  bool _initializeAttempted = false;
-  final Queue<Future<void> Function(AnalyticsBackend)> _buffer = Queue();
-
-  bool get isEnabled => _ready && _backend is! NoopAnalyticsBackend;
+  bool get isEnabled => _inner.isEnabled;
 
   /// Tries Firebase; on missing config or any failure, stays a no-op.
   /// main() runs this unawaited so it never delays the first frame.
   Future<void> initialize({AnalyticsConnector? connector}) async {
-    if (_backendInjected || _initializeAttempted) return;
-    _initializeAttempted = true;
-    try {
-      final connect =
-          connector ?? _connector ?? FirebaseAnalyticsConnector.connect;
-      _backend = await connect().timeout(const Duration(seconds: 10));
-      debugPrint(
-        _backend is NoopAnalyticsBackend
-            ? 'Firebase Analytics using no-op backend.'
-            : 'Firebase Analytics initialized.',
-      );
-    } catch (e) {
-      debugPrint(
-        'Firebase Analytics unavailable (app continues without tracking): $e',
-      );
-      _backend = const NoopAnalyticsBackend();
-    }
-    _ready = true;
-    final pending = List.of(_buffer);
-    _buffer.clear();
-    if (_backend is NoopAnalyticsBackend) return;
-    for (final call in pending) {
-      _run(call);
-    }
+    final prefs = await SharedPreferences.getInstance();
+    await _inner.start(
+      prefs,
+      connect: connector ?? connectFirebaseAnalytics,
+      logAppOpen: false,
+    );
   }
 
   @visibleForTesting
@@ -74,60 +38,18 @@ class AnalyticsService {
 
   @visibleForTesting
   static void debugResetInstance() {
-    instance = AnalyticsService();
+    instance = AnalyticsService(AruAnalytics());
   }
 
-  @visibleForTesting
-  int get debugBufferedCount => _buffer.length;
+  void logEvent(String name, [Map<String, Object?>? params]) =>
+      _inner.log(name, params ?? const {});
 
-  /// Never throws (sync or async) and never blocks the caller.
-  void _dispatch(Future<void> Function(AnalyticsBackend b) call) {
-    if (!_ready) {
-      if (_buffer.length >= _maxBuffered) _buffer.removeFirst();
-      _buffer.addLast(call);
-      return;
-    }
-    if (_backend is NoopAnalyticsBackend) return;
-    _run(call);
-  }
-
-  void _run(Future<void> Function(AnalyticsBackend b) call) {
-    try {
-      unawaited(call(_backend).catchError((Object e) {
-        debugPrint('Analytics call failed: $e');
-      }));
-    } catch (e) {
-      debugPrint('Analytics call failed: $e');
-    }
-  }
-
-  void logEvent(String name, [Map<String, Object?>? params]) {
-    _dispatch((b) => b.logEvent(
-          AnalyticsSanitizer.eventName(name),
-          params == null ? null : AnalyticsSanitizer.params(params),
-        ));
-  }
-
-  void setUserProperty(String name, String? value) {
-    _dispatch((b) => b.setUserProperty(
-          AnalyticsSanitizer.userPropertyName(name),
-          AnalyticsSanitizer.userPropertyValue(value),
-        ));
-  }
+  /// Kit does not expose user properties; settings still emit events.
+  void setUserProperty(String name, String? value) {}
 
   void syncUserProperties({String? language, bool? soundOn, bool? musicOn}) {
-    if (language != null) {
-      setUserProperty(AnalyticsUserProps.appLanguage, language);
-    }
-    if (soundOn != null) {
-      setUserProperty(AnalyticsUserProps.soundOn, soundOn ? 'true' : 'false');
-    }
-    if (musicOn != null) {
-      setUserProperty(AnalyticsUserProps.musicOn, musicOn ? 'true' : 'false');
-    }
+    // User properties are not forwarded by the kit yet; events still cover toggles.
   }
-
-  // ---- Navigation the owner cares about ----
 
   void logSettingsOpen({String source = AnalyticsValues.sourceHome}) {
     logEvent(AnalyticsEvents.settingsOpen, {AnalyticsParams.source: source});
@@ -137,8 +59,6 @@ class AnalyticsService {
     logEvent(AnalyticsEvents.howToPlayOpen, {AnalyticsParams.source: source});
   }
 
-  // ---- Settings changes ----
-
   void logSettingsChange(String setting, Object value) {
     logEvent(AnalyticsEvents.settingsChange, {
       AnalyticsParams.setting: setting,
@@ -147,21 +67,16 @@ class AnalyticsService {
   }
 
   void logChangeLanguage(String language) {
-    setUserProperty(AnalyticsUserProps.appLanguage, language);
     logSettingsChange(AnalyticsValues.settingLanguage, language);
   }
 
   void logToggleSound(bool enabled) {
-    setUserProperty(AnalyticsUserProps.soundOn, enabled ? 'true' : 'false');
     logSettingsChange(AnalyticsValues.settingSound, enabled);
   }
 
   void logToggleMusic(bool enabled) {
-    setUserProperty(AnalyticsUserProps.musicOn, enabled ? 'true' : 'false');
     logSettingsChange(AnalyticsValues.settingMusic, enabled);
   }
-
-  // ---- Game (one event per match, never per tap) ----
 
   void logGameStart({
     required bool isSinglePlayer,
@@ -241,7 +156,6 @@ class AnalyticsService {
     });
   }
 
-  /// Result popup: did the player pick "play again" or "home"?
   void logGameOverChoice(String choice) {
     logEvent(AnalyticsEvents.gameOverChoice, {AnalyticsParams.choice: choice});
   }
@@ -264,7 +178,6 @@ class AnalyticsService {
     };
   }
 
-  /// Player 1 = bottom (the human in vs-robot mode), player 2 = top / robot.
   static String winnerFor({
     required bool isSinglePlayer,
     required int player1Score,

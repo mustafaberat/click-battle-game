@@ -1,30 +1,41 @@
+import 'package:aru_mobile_kit/aru_mobile_kit.dart'
+    show AnalyticsSink, AruAnalytics;
 import 'package:clickbattle/analytics/analytics.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import 'recording_analytics_backend.dart';
+import 'recording_analytics_sink.dart';
 
-class _ThrowingBackend implements AnalyticsBackend {
+class _ThrowingSink implements AnalyticsSink {
   @override
-  Future<void> logEvent(String name, [Map<String, Object>? params]) =>
+  Future<void> logEvent(String name, Map<String, Object> params) =>
       throw StateError('sync boom');
+
   @override
-  Future<void> logScreenView(String screenName, {String? screenClass}) =>
-      Future.error(StateError('async boom'));
+  Future<void> setUserId(String id) => Future.error(StateError('async boom'));
+
   @override
-  Future<void> setUserProperty(String name, String? value) =>
+  Future<void> setUserProperty(String name, String value) =>
       Future.error(StateError('async boom'));
 }
 
+Future<void> _drain() async {
+  for (var i = 0; i < 5; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
 void main() {
-  late RecordingAnalyticsBackend backend;
+  late RecordingAnalyticsSink sink;
   late AnalyticsService analytics;
 
   setUp(() {
-    backend = RecordingAnalyticsBackend();
-    analytics = AnalyticsService(backend: backend);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    sink = RecordingAnalyticsSink();
+    analytics = AnalyticsService(AruAnalytics(sink));
   });
 
-  test('only the agreed aggregate events exist', () {
+  test('only the agreed aggregate events exist', () async {
     analytics.logSettingsOpen();
     analytics.logHowToPlayOpen(source: AnalyticsValues.sourceSettings);
     analytics.logGameOverChoice(AnalyticsValues.choiceReplay);
@@ -32,8 +43,9 @@ void main() {
     analytics.logToggleSound(false);
     analytics.logToggleMusic(true);
     analytics.logChangeLanguage('tr');
+    await _drain();
 
-    expect(backend.eventNames, [
+    expect(sink.eventNames, [
       AnalyticsEvents.settingsOpen,
       AnalyticsEvents.howToPlayOpen,
       AnalyticsEvents.gameOverChoice,
@@ -42,19 +54,19 @@ void main() {
       AnalyticsEvents.settingsChange,
       AnalyticsEvents.settingsChange,
     ]);
-    expect(backend.events[1].params?[AnalyticsParams.source], 'settings');
-    expect(backend.events[2].params?[AnalyticsParams.choice], 'replay');
-    expect(backend.events[3].params?[AnalyticsParams.choice], 'home');
-    expect(backend.events[4].params,
+    expect(sink.events[1].params[AnalyticsParams.source], 'settings');
+    expect(sink.events[2].params[AnalyticsParams.choice], 'replay');
+    expect(sink.events[3].params[AnalyticsParams.choice], 'home');
+    expect(sink.events[4].params,
         {AnalyticsParams.setting: 'sound', AnalyticsParams.value: 'off'});
-    expect(backend.events[5].params,
+    expect(sink.events[5].params,
         {AnalyticsParams.setting: 'music', AnalyticsParams.value: 'on'});
-    expect(backend.events[6].params,
+    expect(sink.events[6].params,
         {AnalyticsParams.setting: 'language', AnalyticsParams.value: 'tr'});
-    expect(backend.screens, isEmpty);
   });
 
-  test('game_start / game_end carry mode, limits, winner and final score', () {
+  test('game_start / game_end carry mode, limits, winner and final score',
+      () async {
     analytics.logGameStart(
       isSinglePlayer: true,
       isTimeMode: true,
@@ -72,7 +84,8 @@ void main() {
       player2Score: 38,
       durationSec: 21,
     );
-    final start = backend.events[0].params!;
+    await _drain();
+    final start = sink.events[0].params;
     expect(start[AnalyticsParams.playerMode], AnalyticsValues.vsAi);
     expect(start[AnalyticsParams.gameType], AnalyticsValues.time);
     expect(start[AnalyticsParams.timeLimit], 30);
@@ -80,8 +93,8 @@ void main() {
     expect(start[AnalyticsParams.difficulty], 7);
     expect(start[AnalyticsParams.rematch], 0);
 
-    final end = backend.events[1].params!;
-    expect(backend.events[1].name, AnalyticsEvents.gameEnd);
+    final end = sink.events[1].params;
+    expect(sink.events[1].name, AnalyticsEvents.gameEnd);
     expect(end[AnalyticsParams.playerMode], AnalyticsValues.vsFriend);
     expect(end[AnalyticsParams.scoreLimit], 50);
     expect(end.containsKey(AnalyticsParams.difficulty), isFalse);
@@ -102,14 +115,12 @@ void main() {
 
   test('not configured (connector throws): stays no-op and never throws',
       () async {
-    final service = AnalyticsService(
+    final service = AnalyticsService();
+    service.logSettingsOpen(); // before init: dropped
+    await service.initialize(
       connector: () async => throw Exception('No Firebase App [DEFAULT]'),
     );
-    service.logSettingsOpen(); // before init: buffered, no throw
-    expect(service.debugBufferedCount, 1);
-    await service.initialize();
     expect(service.isEnabled, isFalse);
-    expect(service.debugBufferedCount, 0);
     expect(
       () => service.logGameEnd(
         isSinglePlayer: true,
@@ -134,19 +145,17 @@ void main() {
   });
 
   test('backend errors (sync or async) never reach the caller', () async {
-    final service = AnalyticsService(backend: _ThrowingBackend());
+    final service = AnalyticsService(AruAnalytics(_ThrowingSink()));
     expect(() => service.logSettingsOpen(), returnsNormally);
     expect(() => service.logToggleSound(true), returnsNormally);
-    await Future<void>.delayed(Duration.zero);
+    await _drain();
   });
 
-  test('events logged before init are flushed once backend is ready',
-      () async {
-    final rec = RecordingAnalyticsBackend();
-    final service = AnalyticsService(connector: () async => rec);
+  test('events logged after sink is ready are delivered', () async {
+    final rec = RecordingAnalyticsSink();
+    final service = AnalyticsService(AruAnalytics(rec));
     service.logSettingsOpen();
-    expect(rec.events, isEmpty);
-    await service.initialize();
+    await _drain();
     expect(rec.eventNames, [AnalyticsEvents.settingsOpen]);
   });
 }
