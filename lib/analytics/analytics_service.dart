@@ -44,11 +44,11 @@ class AnalyticsService {
   void logEvent(String name, [Map<String, Object?>? params]) =>
       _inner.log(name, params ?? const {});
 
-  /// Kit does not expose user properties; settings still emit events.
+  /// Older call sites. Language and theme are session context via [syncUserProperties].
   void setUserProperty(String name, String? value) {}
 
   void syncUserProperties({String? language, bool? soundOn, bool? musicOn}) {
-    // User properties are not forwarded by the kit yet; events still cover toggles.
+    _inner.setContext(locale: language ?? 'system', theme: 'arcade_strip');
   }
 
   void logSettingsOpen({String source = AnalyticsValues.sourceHome}) {

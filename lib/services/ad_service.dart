@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:clickbattle/configs/ad_config.dart';
 import 'package:clickbattle/configs/config.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:google_mobile_ads/google_mobile_ads.dart';
@@ -20,10 +21,22 @@ class AdService {
     _isInitialized = true;
     // Web and widget tests have no MobileAds platform channel.
     if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) return;
+    unawaited(_start());
+  }
+
+  Future<void> _start() async {
     try {
-      MobileAds.instance.initialize();
+      await _applyFamiliesConfiguration();
+      await MobileAds.instance.initialize();
+      await _applyFamiliesConfiguration();
       _loadBannerAd();
     } catch (_) {}
+  }
+
+  Future<void> _applyFamiliesConfiguration() {
+    return MobileAds.instance.updateRequestConfiguration(
+      ClickBattleAdConfig.familiesRequestConfiguration,
+    );
   }
 
   void _loadBannerAd() {
@@ -32,7 +45,7 @@ class AdService {
     _bannerAd = BannerAd(
       adUnitId: ClickBattleConfig.homePageBannerAdUnitId,
       size: AdSize.banner,
-      request: const AdRequest(),
+      request: ClickBattleAdConfig.request,
       listener: BannerAdListener(
         onAdLoaded: (_) {},
         onAdFailedToLoad: (_, __) {},
@@ -46,7 +59,7 @@ class AdService {
     _isGameoverHomeButtonFullScreenAdLoading = true;
     InterstitialAd.load(
       adUnitId: ClickBattleConfig.gameoverHomeButtonFullScreenAdUnitId,
-      request: const AdRequest(),
+      request: ClickBattleAdConfig.request,
       adLoadCallback: InterstitialAdLoadCallback(
         onAdLoaded: (InterstitialAd ad) {
           _gameoverHomeButtonFullScreenAd = ad;

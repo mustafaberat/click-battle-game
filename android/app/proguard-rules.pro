@@ -12,6 +12,8 @@
 # Keep required libraries
 -keep class androidx.lifecycle.** { *; }
 -keep class androidx.annotation.** { *; }
+-keep class androidx.work.impl.WorkDatabase { *; }
+-keep class * extends androidx.work.ListenableWorker { *; }
 
 # Keep Play Core classes
 -keep class com.google.android.play.core.** { *; }

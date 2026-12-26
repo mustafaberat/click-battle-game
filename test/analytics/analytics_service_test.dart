@@ -61,8 +61,11 @@ void main() {
         {AnalyticsParams.setting: 'sound', AnalyticsParams.value: 'off'});
     expect(sink.events[5].params,
         {AnalyticsParams.setting: 'music', AnalyticsParams.value: 'on'});
-    expect(sink.events[6].params,
-        {AnalyticsParams.setting: 'language', AnalyticsParams.value: 'tr'});
+    expect(sink.events[6].params, {
+      'locale': 'tr',
+      AnalyticsParams.setting: 'language',
+      AnalyticsParams.value: 'tr',
+    });
   });
 
   test('game_start / game_end carry mode, limits, winner and final score',
